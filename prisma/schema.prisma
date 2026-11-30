@@ -1,0 +1,765 @@
+// ============================================================================
+// MercaTool Gourmet — Arquitetura de Dados
+// Baseado em: Mercatool_Gourmet_Arquitetura_Dados_Completa.docx
+// Entidades: users, user_preferences, roles, permissions, creators, recipes,
+//   ingredients, pantry_items, markets, market_products, shopping_lists,
+//   masterclasses, blog_articles, embeddings, products, orders
+// Padrões: PK UUID, soft delete (deletedAt), created_at/updated_at,
+//   tenant_id preparado para multi-tenant, RBAC (roles/permissions)
+// Nota: sandbox usa SQLite (PostgreSQL/Neon + pgvector em produção)
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Tenants (estratégia multi-tenant — tenant_id em entidades principais)
+model Tenant {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  name      String
+  createdAt DateTime @default(now())
+  users     User[]
+}
+
+// Utilizadores (users) — autenticação local (email) e social (Google OAuth)
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  name             String?
+  plan             String    @default("free") // free | standard | premium
+  role             String    @default("user") // user | admin (menu Admin só para admin)
+  password         String?   // hash para contas que exigem senha (ex.: admin)
+  provider         String    @default("email") // email | google
+  providerAccountId String?  // sub do Google ou sandbox:<email>
+  image            String?   // avatar (ex.: foto do perfil Google)
+  emailVerified    DateTime?
+  tenantId         String?
+  tenant           Tenant?   @relation(fields: [tenantId], references: [id])
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime? // soft delete
+  household        Household?
+  roles            UserRole[]
+  creator          Creator?
+  orders           Order[]
+  events           Event[]
+}
+
+// Agregado familiar (households)
+model Household {
+  id            String         @id @default(cuid())
+  userId        String         @unique
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  composition   String         @default("familia")
+  objective     String?
+  createdAt     DateTime       @default(now())
+  residents     Resident[]
+  pantryItems   PantryItem[]
+  mealPlans     MealPlan[]
+  shoppingLists ShoppingList[]
+  preferences   UserPreferences?
+  connections   MarketConnection[]
+  savingsRecords SavingsRecord[]
+  loyaltyAccounts LoyaltyAccount[]
+  purchases     Purchase[]
+  receiptScans  ReceiptScan[]
+}
+
+// Residentes (dietary_profiles via campos JSON serializados)
+model Resident {
+  id           String    @id @default(cuid())
+  householdId  String
+  household    Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  name         String
+  age          Int?
+  height       Float?
+  weight       Float?
+  preferences  String    @default("[]")
+  restrictions String    @default("[]")
+  allergies    String    @default("[]")
+  bannedFoods  String    @default("[]")
+  objective    String?
+}
+
+// ---------- RBAC e Segurança (roles / permissions) ----------
+
+// Papéis (roles): admin | utilizador | criador | premium
+model Role {
+  id          String          @id @default(cuid())
+  name        String          @unique
+  description String?
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+// Permissões granulares (permissions): comparator:full, ai:unlimited, ...
+model Permission {
+  id          String          @id @default(cuid())
+  code        String          @unique
+  description String?
+  roles       RolePermission[]
+}
+
+// Associação utilizador <-> papel (user_roles)
+model UserRole {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId    String
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, roleId])
+  @@index([userId])
+}
+
+// Associação papel <-> permissão (role_permissions)
+model RolePermission {
+  id           String     @id @default(cuid())
+  roleId       String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionId String
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+}
+
+// Categorias de produtos
+model Category {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  icon        String       @default("Package")
+  ingredients Ingredient[]
+}
+
+// Ingredientes (ingredients)
+model Ingredient {
+  id                String             @id @default(cuid())
+  name              String             @unique
+  barcode           String?
+  unit              String             @default("kg")
+  categoryId        String?
+  category          Category?          @relation(fields: [categoryId], references: [id])
+  brand             String?            // marca do produto (secção 1: campos de captura)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @default(now()) @updatedAt
+  deletedAt         DateTime?
+  pantryItems       PantryItem[]
+  recipeIngredients RecipeIngredient[]
+  shoppingItems     ShoppingItem[]
+  prices            Price[]
+  purchaseItems     PurchaseItem[]
+  priceHistory      PriceHistory[]
+}
+
+// Stock doméstico (pantry_items) — Home Intelligence: cada entrada conhece
+// a quantidade atual, a consumida desde a entrada, localização e validade.
+// O stock é atualizado automaticamente em consumo, receita preparada e nova compra.
+model PantryItem {
+  id               String     @id @default(cuid())
+  householdId      String
+  household        Household  @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  ingredientId     String
+  ingredient       Ingredient @relation(fields: [ingredientId], references: [id])
+  quantity         Float
+  consumedQuantity Float      @default(0) // quantidade já consumida desde a entrada (Motor de Inventário Inteligente)
+  unit             String
+  minQuantity      Float      @default(0)
+  expirationDate   DateTime?
+  location         String     @default("Despensa")
+  createdAt        DateTime   @default(now()) // data de entrada do produto
+  updatedAt        DateTime   @updatedAt
+
+  @@index([householdId])
+}
+
+// Receitas (recipes) — source: sistema | ia | creator
+model Recipe {
+  id          String             @id @default(cuid())
+  name        String
+  description String?
+  steps       String             @default("[]")
+  mealType    String             @default("almoco")
+  timeMinutes Int                @default(30)
+  calories    Int                @default(500)
+  isPremium   Boolean            @default(false)
+  source      String             @default("sistema")
+  creatorId   String?            // receitas da Creator Economy
+  creator     Creator?           @relation(fields: [creatorId], references: [id])
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @default(now()) @updatedAt
+  deletedAt   DateTime?
+  ingredients RecipeIngredient[]
+  meals       Meal[]
+
+  @@index([name])
+}
+
+// Ingredientes das receitas (recipe_ingredients)
+model RecipeIngredient {
+  id           String     @id @default(cuid())
+  recipeId     String
+  recipe       Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredientId String
+  ingredient   Ingredient @relation(fields: [ingredientId], references: [id])
+  quantity     Float
+  unit         String
+
+  @@index([recipeId])
+}
+
+// Planos alimentares (meal_plans)
+model MealPlan {
+  id          String    @id @default(cuid())
+  householdId String
+  household   Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  date        DateTime
+  createdAt   DateTime  @default(now())
+  meals       Meal[]
+
+  @@unique([householdId, date])
+  @@index([householdId])
+}
+
+// Refeições (meals) — status: pendente | concluida | nao_fez
+model Meal {
+  id          String    @id @default(cuid())
+  mealPlanId  String
+  mealPlan    MealPlan  @relation(fields: [mealPlanId], references: [id], onDelete: Cascade)
+  recipeId    String
+  recipe      Recipe    @relation(fields: [recipeId], references: [id])
+  mealType    String
+  status      String    @default("pendente")
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([mealPlanId])
+}
+
+// Listas de compras (shopping_lists) — status: ativa | concluida | semanal (FASE 2.3)
+model ShoppingList {
+  id          String         @id @default(cuid())
+  householdId String
+  household   Household      @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  status      String         @default("ativa")
+  weekNumber  Int?           // semana ISO (listas semanais FASE 2.3)
+  year        Int?
+  marketId    String?
+  market      Supermarket?   @relation("weeklyMarket", fields: [marketId], references: [id])
+  createdAt   DateTime       @default(now())
+  items       ShoppingItem[]
+
+  @@index([householdId, weekNumber, year])
+}
+
+// Artigos da lista de compras (shopping_items)
+model ShoppingItem {
+  id           String       @id @default(cuid())
+  listId       String
+  list         ShoppingList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  ingredientId String
+  ingredient   Ingredient   @relation(fields: [ingredientId], references: [id])
+  quantity     Float
+  unit         String
+  reason       String       @default("Stock baixo")
+  checked      Boolean      @default(false)
+
+  @@index([listId])
+}
+
+// Supermercados (supermarkets) — slug usado pelas APIs de integração
+// FASE 2.3: metadata de carrinho (portes, pedido mínimo, distância, integração)
+model Supermarket {
+  id                 String             @id @default(cuid())
+  slug               String?            @unique
+  name               String             @unique
+  website            String?
+  color              String?
+  hasApi             Boolean            @default(false) // API de carrinho disponível
+  integrationPending Boolean            @default(false) // "quando integração existir"
+  deliveryFee        Float              @default(0) // portes de entrega
+  minOrderValue      Float              @default(0) // valor mínimo de encomenda
+  distanceKm         Float              @default(0) // distância da casa do utilizador
+  prices             Price[]
+  priceHistory       PriceHistory[]
+  connections        MarketConnection[]
+  preferredBy        UserPreferences[]
+  bestInMonth        SavingsRecord[]
+  weeklyLists        ShoppingList[]     @relation("weeklyMarket")
+  loyaltyAccounts    LoyaltyAccount[]
+  purchases          Purchase[]
+}
+
+// Preços capturados (prices) — source: live ( scraping das plataformas) | cache (seed)
+model Price {
+  id             String      @id @default(cuid())
+  ingredientId   String
+  ingredient     Ingredient  @relation(fields: [ingredientId], references: [id])
+  supermarketId  String
+  supermarket    Supermarket @relation(fields: [supermarketId], references: [id])
+  price          Float
+  productName    String?
+  unit           String?
+  unitPrice      Float?
+  unitPriceBasis String?
+  promotion      String?
+  promoPrice     Float?
+  productUrl     String?
+  imageUrl       String?
+  source         String      @default("cache")
+  capturedAt     DateTime    @default(now())
+
+  @@unique([ingredientId, supermarketId])
+  @@index([supermarketId])
+}
+
+// Histórico de compras (secção 1 — Captura Automática de Compras).
+// Cada compra concluída (lista finalizada, talão OCR, importação ou manual)
+// cria um Purchase com as linhas PurchaseItem: data, mercado, marca,
+// quantidade, preço unitário e promoção — a fonte da verdade do
+// "Preço Médio pago", "Último Preço" e da comparação histórica.
+model Purchase {
+  id          String         @id @default(cuid())
+  householdId String
+  household   Household      @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  marketId    String?
+  market      Supermarket?   @relation(fields: [marketId], references: [id])
+  storeName   String?        // nome da loja (talão OCR ou mercado)
+  total       Float          @default(0)
+  source      String         @default("lista") // lista | talao | manual | importacao
+  purchasedAt DateTime       @default(now())
+  items       PurchaseItem[]
+
+  @@index([householdId, purchasedAt])
+}
+
+// Linha de compra (purchase_items)
+model PurchaseItem {
+  id           String      @id @default(cuid())
+  purchaseId   String
+  purchase     Purchase    @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  ingredientId String? // null = produto não mapeado para o catálogo
+  ingredient   Ingredient? @relation(fields: [ingredientId], references: [id])
+  name         String
+  brand        String?
+  quantity     Float
+  unit         String
+  unitPrice    Float?
+  lineTotal    Float?
+  promotion    String?
+
+  @@index([purchaseId])
+  @@index([ingredientId])
+}
+
+// Série temporal de preços (Price History) — desbloqueia a evolução real de
+// preços por produto, inflação alimentar baseada em produtos e o ranking de
+// subidas usado pelo Assistente IA (secções 9 e 13).
+model PriceHistory {
+  id            String       @id @default(cuid())
+  ingredientId  String
+  ingredient    Ingredient   @relation(fields: [ingredientId], references: [id])
+  supermarketId String?
+  supermarket   Supermarket? @relation(fields: [supermarketId], references: [id])
+  price         Float
+  promoPrice    Float?
+  capturedAt    DateTime     @default(now())
+
+  @@index([ingredientId, capturedAt])
+}
+
+// Registo de consumos/desperdícios para aprendizagem IA e estatísticas
+model ConsumptionLog {
+  id             String   @id @default(cuid())
+  householdId    String
+  ingredientName String
+  category       String?
+  quantity       Float
+  unit           String
+  type           String   @default("consumo")
+  createdAt      DateTime @default(now())
+
+  @@index([householdId])
+}
+
+// Eventos da plataforma (Event Tracking) — analytics de produto e auditoria.
+// Tipos típicos: login, plan_change, compare, optimal, recipe_view, chef_recipe_view,
+// admin_access, list_generated, meal_completed
+model Event {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  type      String
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([type])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+// Registo de chamadas IA (para analytics e limites do plano free)
+model AiLog {
+  id          String   @id @default(cuid())
+  householdId String?
+  type        String
+  detail      String?
+  createdAt   DateTime @default(now())
+
+  @@index([householdId])
+}
+
+// ---------- Creator Economy (criadores, masterclasses, artigos) ----------
+
+// Criadores (creators) — perfis de receitas/marketplace
+model Creator {
+  id          String         @id @default(cuid())
+  userId      String         @unique
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  handle      String         @unique
+  displayName String
+  bio         String?
+  verified    Boolean        @default(false)
+  rating      Float          @default(0)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  deletedAt   DateTime?
+  recipes     Recipe[]
+  products    Product[]
+  masterclasses Masterclass[]
+  articles    BlogArticle[]
+}
+
+// Masterclasses (masterclasses) — conteúdo premium dos criadores
+model Masterclass {
+  id          String    @id @default(cuid())
+  creatorId   String
+  creator     Creator   @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  videoUrl    String?
+  durationMin Int       @default(0)
+  level       String    @default("iniciado") // iniciado | intermedio | avancado
+  isPremium   Boolean   @default(true)
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([creatorId])
+}
+
+// Artigos do blog (blog_articles) — SEO + comunidade
+model BlogArticle {
+  id          String    @id @default(cuid())
+  creatorId   String?
+  creator     Creator?  @relation(fields: [creatorId], references: [id])
+  title       String
+  slug        String    @unique
+  summary     String?
+  content     String    @default("")
+  tags        String    @default("[]") // JSON array (SQLite não suporta listas primitivas)
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  @@index([creatorId])
+}
+
+// Embeddings (embeddings) — IA Gourmet: pgvector em PostgreSQL/Neon;
+// em produção (Neon) o campo vector é vector(1536), aqui guarda-se JSON
+model Embedding {
+  id         String   @id @default(cuid())
+  entityType String   // recipe | product | article | ingredient
+  entityId   String
+  model      String   @default("text-embedding-3-small")
+  vector     String   @default("[]") // JSON array de floats (SQLite)
+  createdAt  DateTime @default(now())
+
+  @@unique([entityType, entityId, model])
+  @@index([entityType, entityId])
+}
+
+// ---------- Marketplace (products / orders) ----------
+
+// Produtos do marketplace (products) — vendidos por criadores
+model Product {
+  id          String      @id @default(cuid())
+  creatorId   String
+  creator     Creator     @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  title       String
+  description String?
+  category    String      @default("alimentacao")
+  price       Float
+  stock       Int         @default(0)
+  active      Boolean     @default(true)
+  imageUrl    String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  deletedAt   DateTime?   // soft delete
+  orderItems  OrderItem[]
+
+  @@index([creatorId])
+  @@index([title])
+}
+
+// Encomendas do marketplace (orders) — tenant_id para multi-tenant
+model Order {
+  id         String      @id @default(cuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenantId   String?
+  status     String      @default("pendente") // pendente | pago | enviado | entregue | cancelado
+  subtotal   Float       @default(0)
+  shipping   Float       @default(0)
+  total      Float       @default(0)
+  paymentRef String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  deletedAt  DateTime?
+  items      OrderItem[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+// Linhas de encomenda (order_items)
+model OrderItem {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id])
+  name      String
+  unitPrice Float
+  quantity  Int      @default(1)
+  lineTotal Float
+
+  @@index([orderId])
+}
+
+// ---------- FASE 2.3: Shopping Cart Inteligente Multi-Mercado ----------
+
+// Preferências do utilizador (mercado principal + popups de ajuda)
+model UserPreferences {
+  id                 String       @id @default(cuid())
+  householdId        String       @unique
+  household          Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  preferredMarketId  String?
+  preferredMarket    Supermarket? @relation(fields: [preferredMarketId], references: [id])
+  showMarketHelp     Boolean      @default(true) // popup "Comparação de Mercados"
+  showCartHelp       Boolean      @default(true) // popup "Carrinho Inteligente"
+  showWeeklyListHelp Boolean      @default(true) // popup "Compras da Semana"
+  showOptimalHelp    Boolean      @default(true) // popup "Compra Ótima"
+  showSavingsHelp    Boolean      @default(true) // popup "A Minha Poupança"
+  updatedAt          DateTime     @updatedAt
+}
+
+// Ligação (login) do utilizador a cada mercado
+model MarketConnection {
+  id            String      @id @default(cuid())
+  householdId   String
+  household     Household   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  supermarketId String
+  supermarket   Supermarket @relation(fields: [supermarketId], references: [id])
+  email         String?
+  status        String      @default("desligado") // ligado | desligado | erro
+  connectedAt   DateTime?
+
+  @@unique([householdId, supermarketId])
+}
+
+// Configurações do portal (painel admin) — chave única 'portal' com JSON
+model PortalSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique // 'portal'
+  value     String   @default("{}") // JSON serializado das configurações
+  updatedAt DateTime @updatedAt
+}
+
+// Cartões de fidelização do utilizador em cada mercado (ex.: Cartão Poupa Mais)
+// FASE ATUAL: registo estruturado do cartão (número + titular + programa).
+// NOVA FASE: sincronização automática de descontos/cupões de cada mercado
+// (status passará de 'registado' para 'sincronizado' quando a integração existir).
+model LoyaltyAccount {
+  id            String      @id @default(cuid())
+  householdId   String
+  household     Household   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  supermarketId String
+  supermarket   Supermarket @relation(fields: [supermarketId], references: [id])
+  program       String      // nome do programa (ex.: Cartão Poupa Mais)
+  holderName    String?     // nome do titular do cartão
+  cardNumber    String?     // número do cartão (armazenado para ativação futura)
+  status        String      @default("registado") // registado | sincronizado | erro
+  syncedAt      DateTime?   // última sincronização (populada na nova fase)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([householdId, supermarketId])
+  @@index([householdId])
+}
+
+// Histórico mensal de poupança por agregado (dashboard "A Minha Poupança")
+model SavingsRecord {
+  id             String       @id @default(cuid())
+  householdId    String
+  household      Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  year           Int
+  month          Int
+  totalSpent     Float        @default(0)
+  totalSaved     Float        @default(0)
+  bestMarketId   String?
+  bestMarket     Supermarket? @relation(fields: [bestMarketId], references: [id])
+  maxDiffProduct String?      // produto com maior diferença de preço
+  maxDiffValue   Float?
+  avgEconomyPct  Float        @default(0)
+
+  @@unique([householdId, year, month])
+}
+
+// ============================================================================
+// FASE 3.0 — Fundação do Ativo de Dados (Intelligence Foundation)
+// Posicionamento: Consumer Intelligence + Food Intelligence + Retail Intelligence
+// 4 pilares: Event Sourcing parcial, Household Knowledge Graph, 4 Scores,
+// Feature Store. Estes pilares alimentam: recomendações, segmentação,
+// relatórios premium, Data Products, APIs e o futuro Observatório Nacional.
+// ============================================================================
+
+// 1) EVENT SOURCING PARCIAL — eventos de domínio imutáveis (append-only).
+// Diferença vs Event (product analytics): DomainEvent é o registo de negócio
+// auditável que alimenta forecasting, ML e o observatório — é a fonte da verdade
+// do comportamento alimentar, não um tracking de UI.
+// Tipos: purchase_registered, price_changed, recipe_cooked, pantry_consumed,
+//        waste_registered, shopping_completed, list_generated
+model DomainEvent {
+  id            String   @id @default(cuid())
+  householdId   String? // null = evento ao nível da plataforma (ex.: price_changed do Retail Intelligence)
+  userId        String?
+  type          String // purchase_registered | price_changed | recipe_cooked | pantry_consumed | waste_registered | shopping_completed | list_generated
+  aggregateType String? // shopping_list | pantry_item | recipe | price | meal
+  aggregateId   String?
+  payload       String   @default("{}") // JSON serializado (SQLite não suporta Json)
+  version       Int      @default(1)
+  occurredAt    DateTime @default(now())
+
+  @@index([householdId, type])
+  @@index([householdId, occurredAt])
+  @@index([type, occurredAt])
+}
+
+// 2) HOUSEHOLD KNOWLEDGE GRAPH — arestas materializadas do grafo
+// Família → Produto → Categoria → Receita → Despesa → Mercado → Promoção.
+// Sem este grafo o Data Warehouse seria "apenas mais um DW"; com ele a app ganha
+// qualidade de recomendação, segmentação e valor Enterprise.
+model KnowledgeEdge {
+  id          String   @id @default(cuid())
+  householdId String
+  fromType    String // household | resident | ingredient | category | recipe | expense | market | promotion
+  fromId      String
+  toType      String
+  toId        String
+  relation    String // consome | pertence_a | usa_receita | gera_despesa | compra_em | tem_promocao | planeia
+  weight      Float    @default(1) // intensidade da ligação (qty, nº ocorrências, €)
+  updatedAt   DateTime @updatedAt
+
+  @@unique([householdId, fromId, toId, relation])
+  @@index([householdId])
+  @@index([toId])
+}
+
+// 3) 4 SCORES — substituem o score único "orientado ao consumidor" por 4
+// perspetivas auditáveis que geram relatórios premium e dados empresariais:
+//   financial      → gasto mensal, volatilidade, desperdício
+//   food           → nutrição, variedade alimentar
+//   sustainability → desperdício, quilómetros alimentares
+//   resilience     → capacidade de planeamento, dependência promocional
+model ScoreSnapshot {
+  id             String   @id @default(cuid())
+  householdId    String
+  financial      Int // 0-100
+  food           Int // 0-100
+  sustainability Int // 0-100
+  resilience     Int // 0-100
+  band           String   @default("emergente") // elite | forte | equilibrado | emergente | critico
+  components     String   @default("{}") // JSON com os sub-indicadores usados no cálculo
+  computedAt     DateTime @default(now())
+
+  @@index([householdId, computedAt])
+}
+
+// 4) FEATURE STORE — features materializadas prontas para ML/segmentação.
+// Contrato estável entre os fluxos transacionais e os modelos/analytics:
+// entityType: household | ingredient | market
+// featureValue numérico + featureText opcional (categoria/label)
+model FeatureSnapshot {
+  id           String   @id @default(cuid())
+  entityType   String
+  entityId     String
+  householdId  String? // preenchido quando a feature é do agregado
+  featureKey   String // ex.: monthly_spend, waste_rate, promo_dependence, category_variety...
+  featureValue Float?
+  featureText  String?
+  computedAt   DateTime @default(now())
+
+  @@unique([entityType, entityId, featureKey])
+  @@index([featureKey])
+}
+
+// ============================================================================
+// CAPTURA AUTOMÁTICA — Base EAN Portugal + Leitura de Faturas por Imagem
+// ============================================================================
+
+// Base de dados de códigos EAN para produtos em Portugal (GS1 PT: prefixo 560).
+// Alimentada por: seed curado MercaTool PT, utilizadores (registo de produtos
+// digitalizados), painel admin e base internacional (Open Food Facts).
+// Ordem de resolução de um EAN digitalizado:
+//   1. EanProduct (base PT) → 2. Ingredient.barcode → 3. Open Food Facts
+model EanProduct {
+  id          String   @id @default(cuid())
+  ean         String   @unique
+  name        String
+  brand       String? // marca (ex.: Mimosa, Delta, Compal)
+  category    String? // categoria textual (ex.: Laticínios, Bebidas)
+  unit        String   @default("un") // un | kg | g | l | ml | emb
+  quantity    Float    @default(1) // conteúdo por embalagem (ex.: 1 l, 6 un, 500 g)
+  location    String? // local sugerido no inventário (Frigorífico, Despensa, Congelador...)
+  country     String   @default("PT")
+  source      String   @default("seed") // seed | user | admin | off
+  verified    Boolean  @default(false) // true quando o produto é confirmado (admin/seed curado)
+  ingredientId String? // vínculo opcional ao catálogo de produtos (Ingredient)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([name])
+  @@index([brand])
+}
+
+// Leitura e interpretação de faturas/talões submetidos por imagem.
+// Guarda a interpretação estruturada (loja, data, total, linhas com EAN,
+// quantidades, preços e promoções) para auditoria, melhoria do matching e
+// reprocessamento. A compra confirmada pelo utilizador vira Purchase
+// (status: detetado → importado; ou descartado).
+model ReceiptScan {
+  id          String    @id @default(cuid())
+  householdId String
+  household   Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  store       String? // loja interpretada (ex.: Continente, Pingo Doce, Lidl)
+  purchasedAt DateTime? // data da compra lida na fatura
+  total       Float? // total da fatura
+  status      String    @default("detetado") // detetado | importado | descartado
+  itemsJson   String    @default("[]") // interpretação estruturada das linhas (JSON)
+  purchaseId  String? // compra gerada após confirmação do utilizador
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([householdId, createdAt])
+}
