@@ -802,7 +802,7 @@ async function main() {
     ['Café', 'Delta'],
     ['Arroz Agulha', 'Cigala'],
     ['Azeite', 'Gallo'],
-    ['Massa EspaguetE', 'Milaneze'],
+    ['Massa Espaguete', 'Milaneze'],
     ['Iogurte', 'Danone'],
     ['Bolachas', 'Cuétara'],
     ['Compota', 'Herda dos Abrunhos'],
@@ -813,16 +813,16 @@ async function main() {
 
   await db.purchase.deleteMany({ where: { householdId: household.id } })
   const PURCHASE_SEEDS: { daysBack: number; market: string; items: [string, number][] }[] = [
-    { daysBack: 172, market: 'Continente', items: [['Leite', 6], ['Ovos', 12], ['Arroz Agulha', 1], ['Massa EspaguetE', 2], ['Bolachas', 2]] },
+    { daysBack: 172, market: 'Continente', items: [['Leite', 6], ['Ovos', 12], ['Arroz Agulha', 1], ['Massa Espaguete', 2], ['Bolachas', 2]] },
     { daysBack: 151, market: 'Pingo Doce', items: [['Leite', 6], ['Café', 30], ['Azeite', 1], ['Iogurte', 8]] },
     { daysBack: 128, market: 'Mercadona', items: [['Leite', 6], ['Ovos', 12], ['Frango', 1.5], ['Tomate', 1]] },
-    { daysBack: 104, market: 'Continente', items: [['Leite', 6], ['Arroz Agulha', 1], ['Massa EspaguetE', 2], ['Compota', 1]] },
+    { daysBack: 104, market: 'Continente', items: [['Leite', 6], ['Arroz Agulha', 1], ['Massa Espaguete', 2], ['Compota', 1]] },
     { daysBack: 88, market: 'Auchan', items: [['Leite', 6], ['Café', 30], ['Ovos', 12], ['Azeite', 1]] },
     { daysBack: 67, market: 'Pingo Doce', items: [['Leite', 6], ['Iogurte', 8], ['Frango', 1.5], ['Bolachas', 2]] },
-    { daysBack: 51, market: 'Continente', items: [['Leite', 6], ['Ovos', 12], ['Arroz Agulha', 1], ['Massa EspaguetE', 2]] },
+    { daysBack: 51, market: 'Continente', items: [['Leite', 6], ['Ovos', 12], ['Arroz Agulha', 1], ['Massa Espaguete', 2]] },
     { daysBack: 34, market: 'Mercadona', items: [['Leite', 6], ['Café', 30], ['Tomate', 1], ['Compota', 1]] },
     { daysBack: 18, market: 'Pingo Doce', items: [['Leite', 6], ['Iogurte', 8], ['Frango', 1.5], ['Ovos', 12]] },
-    { daysBack: 6, market: 'Continente', items: [['Leite', 6], ['Café', 30], ['Azeite', 1], ['Massa EspaguetE', 2], ['Ovos', 12]] },
+    { daysBack: 6, market: 'Continente', items: [['Leite', 6], ['Café', 30], ['Azeite', 1], ['Massa Espaguete', 2], ['Ovos', 12]] },
   ]
   for (const seed of PURCHASE_SEEDS) {
     const marketId = marketMap.get(seed.market)
@@ -872,7 +872,7 @@ async function main() {
     { name: 'Café', monthlyTrend: 0.025 },
     { name: 'Leite', monthlyTrend: -0.012 },
     { name: 'Arroz Agulha', monthlyTrend: -0.008 },
-    { name: 'Massa EspaguetE', monthlyTrend: 0.015 },
+    { name: 'Massa Espaguete', monthlyTrend: 0.015 },
     { name: 'Ovos', monthlyTrend: 0.02 },
     { name: 'Frango', monthlyTrend: 0.01 },
     { name: 'Iogurte', monthlyTrend: -0.005 },
